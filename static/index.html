@@ -82,7 +82,7 @@
         </div>
 
         <!-- Searchable Stock / Commodity Dropdown Input -->
-        <div class="relative" id="searchBoxContainer">
+        <div class="relative z-30" id="searchBoxContainer">
           <label class="block text-xs font-medium text-slate-300 mb-1.5">
             Search Stock, Index or Commodity
           </label>
@@ -98,11 +98,11 @@
             </button>
           </div>
           <div id="selectedAssetName" class="text-[11px] text-sky-400 mt-1 font-medium truncate">
-            Reliance Industries (Jio / Retail / O2C) (Groww NSE)
+            Reliance Industries (Groww NSE (F&O))
           </div>
 
           <!-- Dropdown List of Every Single Tradeable Stock & Commodity -->
-          <div id="assetsDropdown" class="absolute left-0 right-0 top-[70px] bg-dark-900 border border-dark-700 rounded-lg shadow-2xl z-50 max-h-72 overflow-y-auto hidden">
+          <div id="assetsDropdown" class="absolute left-0 right-0 top-[68px] bg-dark-900 border border-dark-700 rounded-lg shadow-2xl z-50 max-h-72 overflow-y-auto hidden">
             <div id="dropdownList" class="p-1.5 space-y-1">
               <!-- Dynamically populated -->
             </div>
@@ -489,9 +489,25 @@
       }
     }
 
+    function scoreAsset(a, qLower, words) {
+      const sym = (a.s || '').toLowerCase();
+      const baseSym = sym.split('.')[0].replace(/^\^/, '');
+      const name = (a.n || '').toLowerCase();
+      const meta = ((a.ex || '') + ' ' + (a.cat || '')).toLowerCase();
+
+      if (baseSym === qLower || sym === qLower) return 0;
+      if (baseSym.startsWith(qLower) || sym.startsWith(qLower)) return 1;
+      if (name.startsWith(qLower)) return 2;
+      const symName = sym + ' ' + name;
+      if (words.every(w => symName.includes(w))) return 3;
+      const fullText = symName + ' ' + meta;
+      if (words.every(w => fullText.includes(w))) return 4;
+      return -1;
+    }
+
     function updateSelectedSubtitle(val) {
       const clean = (val || '').trim().toUpperCase();
-      const matched = allAssets.find(a => a.s === clean || a.n.toUpperCase() === clean);
+      const matched = allAssets.find(a => a.s.toUpperCase() === clean || a.s.split('.')[0].toUpperCase() === clean || a.n.toUpperCase() === clean);
       if (matched) {
         document.getElementById('selectedAssetName').textContent = matched.n + ' (' + matched.ex + ')';
       } else {
@@ -507,10 +523,16 @@
       
       let filtered = allAssets;
       if (words.length > 0) {
-        filtered = allAssets.filter(a => {
-          const text = (a.s + ' ' + a.n + ' ' + a.ex + ' ' + a.cat).toLowerCase();
-          return words.every(w => text.includes(w));
-        });
+        const scored = [];
+        for (let i = 0; i < allAssets.length; i++) {
+          const a = allAssets[i];
+          const sc = scoreAsset(a, q, words);
+          if (sc >= 0) {
+            scored.push({ sc, idx: a.idx !== undefined ? a.idx : i, a });
+          }
+        }
+        scored.sort((x, y) => x.sc - y.sc || x.idx - y.idx);
+        filtered = scored.map(x => x.a);
       }
       filtered = filtered.slice(0, 40);
 
@@ -557,26 +579,32 @@
       input.focus();
     }
 
-    // Resolve Symbol: If user typed "Hexagon Nutrition" or "Crude Oil", resolve to exact ticker
+    // Resolve Symbol: If user typed "Hexagon Nutrition", "NSE", or "Crude Oil", resolve to exact ticker
     function resolveSymbol(inputVal) {
       const q = (inputVal || '').trim();
       if (!q) return '';
+      const qLower = q.toLowerCase();
       
-      // Exact match on symbol
-      const exactSym = allAssets.find(a => a.s.toLowerCase() === q.toLowerCase());
+      // Exact match on symbol or base ticker (e.g. NSE -> NSE.BO, RELIANCE -> RELIANCE.NS)
+      const exactSym = allAssets.find(a => a.s.toLowerCase() === qLower || a.s.split('.')[0].toLowerCase() === qLower);
       if (exactSym) return exactSym.s;
 
       // Exact match on name
-      const exactName = allAssets.find(a => a.n.toLowerCase() === q.toLowerCase());
+      const exactName = allAssets.find(a => a.n.toLowerCase() === qLower);
       if (exactName) return exactName.s;
 
-      // Partial words match
-      const words = q.toLowerCase().split(/\s+/);
-      const match = allAssets.find(a => {
-        const text = (a.s + ' ' + a.n).toLowerCase();
-        return words.every(w => text.includes(w));
-      });
-      if (match) return match.s;
+      // Best ranked match on symbol/name
+      const words = qLower.split(/\s+/);
+      let best = null;
+      let bestScore = 99;
+      for (const a of allAssets) {
+        const sc = scoreAsset(a, qLower, words);
+        if (sc >= 0 && sc <= 3 && sc < bestScore) {
+          best = a;
+          bestScore = sc;
+        }
+      }
+      if (best) return best.s;
 
       // Fallback to upper string
       return q.toUpperCase();

@@ -289,15 +289,17 @@ def run_full_analysis(ticker, timeframe="daily", model_name="small", capital=100
     logger(f"📡 Step 1/4: Ingesting candles for {clean_ticker} ({interval} interval)...")
     raw = yf.download(clean_ticker, period=period, interval=interval, progress=False, auto_adjust=False)
     if (raw.empty or len(raw) < 5) and not any(ch in clean_ticker for ch in [".", "^", "=", "-", "/"]):
-        alt_ticker = f"{clean_ticker}.NS"
-        logger(f"ℹ️ Retrying with National Stock Exchange symbol '{alt_ticker}'...")
-        alt_raw = yf.download(alt_ticker, period=period, interval=interval, progress=False, auto_adjust=False)
-        if not alt_raw.empty and len(alt_raw) >= 5:
-            raw = alt_raw
-            clean_ticker = alt_ticker
+        for suffix, exch_name in [(".NS", "National Stock Exchange"), (".BO", "Bombay Stock Exchange")]:
+            alt_ticker = f"{clean_ticker}{suffix}"
+            logger(f"ℹ️ Retrying with {exch_name} symbol '{alt_ticker}'...")
+            alt_raw = yf.download(alt_ticker, period=period, interval=interval, progress=False, auto_adjust=False)
+            if not alt_raw.empty and len(alt_raw) >= 5:
+                raw = alt_raw
+                clean_ticker = alt_ticker
+                break
 
     if raw.empty:
-        raise ValueError(f"No market data returned for '{clean_ticker}'. For Indian stocks, ensure '.NS' is appended (e.g. RELIANCE.NS, HEXAGON.NS, ^NSEI).")
+        raise ValueError(f"No market data returned for '{clean_ticker}'. For Indian stocks, ensure '.NS' or '.BO' is appended (e.g. RELIANCE.NS, NSE.BO, ^NSEI).")
         
     raw.columns = [c[0].lower() if isinstance(c, tuple) else c.lower() for c in raw.columns]
     df = raw[["open", "high", "low", "close", "volume"]].dropna().tail(lookback).reset_index()

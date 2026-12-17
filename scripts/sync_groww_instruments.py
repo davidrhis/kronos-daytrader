@@ -42,10 +42,16 @@ BENCHMARK_COMMODITIES = [
 
 PRIORITY_STOCKS = [
     "RELIANCE", "TCS", "HDFCBANK", "INFY", "ICICIBANK", "SBIN", "BHARTIARTL",
-    "ITC", "KALYANKJIL", "TATAMOTORS", "LT", "HINDUNILVR", "BAJFINANCE", "MARUTI",
-    "AXISBANK", "SUNPHARMA", "TITAN", "HEXAGON", "ZOMATO", "SWIGGY", "OLAELEC",
-    "JIOFIN", "TRENT", "BEL", "HAL", "COALINDIA", "NTPC", "POWERGRID"
+    "ITC", "KALYANKJIL", "TMPV", "TMCV", "LT", "HINDUNILVR", "BAJFINANCE", "MARUTI",
+    "AXISBANK", "SUNPHARMA", "TITAN", "HEXAGON", "ZOMATO", "ETERNAL", "SWIGGY",
+    "OLAELEC", "JIOFIN", "TRENT", "BEL", "HAL", "COALINDIA", "NTPC", "POWERGRID",
+    "BSE", "NSE", "NSDL"
 ]
+
+NAME_OVERRIDES = {
+    "NSE": "National Stock Exchange of India (NSE)",
+    "NSDL": "National Securities Depository Ltd (NSDL)",
+}
 
 def sync_groww_instruments(target_file=OUTPUT_PATH):
     print(f"📡 Fetching Groww official instrument master from {GROWW_INSTRUMENTS_URL}...")
@@ -56,6 +62,8 @@ def sync_groww_instruments(target_file=OUTPUT_PATH):
         
         fno_underlyings = set()
         equities_map = {}
+        nse_isins = set()
+        bse_candidates = []
         
         for row in reader:
             exchange = row.get("exchange", "").strip()
@@ -64,6 +72,7 @@ def sync_groww_instruments(target_file=OUTPUT_PATH):
             sym = row.get("trading_symbol", "").strip()
             name = row.get("name", "").strip()
             series = row.get("series", "").strip()
+            isin = row.get("isin", "").strip()
             
             # Record FNO underlyings
             if exchange == "NSE" and segment == "FNO":
@@ -71,10 +80,10 @@ def sync_groww_instruments(target_file=OUTPUT_PATH):
                 if underlying:
                     fno_underlyings.add(underlying)
                     
-            # Collect NSE Cash equities (EQ: Regular, BE: Trade-to-trade, SM: SME)
+            # Collect NSE Cash equities (EQ: Regular, BE: Trade-to-trade, SM/ST: SME)
             if exchange == "NSE" and segment == "CASH" and series in ["EQ", "BE", "SM", "ST"]:
                 if sym and sym not in equities_map:
-                    clean_name = name if name else sym
+                    clean_name = NAME_OVERRIDES.get(sym, name if name else sym)
                     equities_map[sym] = {
                         "s": f"{sym}.NS",
                         "n": clean_name,
@@ -82,8 +91,28 @@ def sync_groww_instruments(target_file=OUTPUT_PATH):
                         "cat": "EQUITY",
                         "fno": False
                     }
+                    if isin:
+                        nse_isins.add(isin)
+            # Collect BSE Cash equities as fallback candidates for BSE-exclusive listings (e.g. NSE.BO, NSDL.BO)
+            elif exchange == "BSE" and segment == "CASH" and itype == "EQ" and series in ["A", "B", "X", "T", "XT", "M", "MT"]:
+                if sym:
+                    bse_candidates.append((sym, name, isin))
+
+    bse_added = 0
+    for sym, name, isin in bse_candidates:
+        if sym in equities_map or (isin and isin in nse_isins):
+            continue
+        clean_name = NAME_OVERRIDES.get(sym, name if name else sym)
+        equities_map[sym] = {
+            "s": f"{sym}.BO",
+            "n": clean_name,
+            "ex": "Groww BSE",
+            "cat": "EQUITY",
+            "fno": False
+        }
+        bse_added += 1
                     
-    print(f"✅ Download complete. Discovered {len(equities_map)} NSE Cash stocks and {len(fno_underlyings)} F&O underlyings.")
+    print(f"✅ Download complete. Discovered {len(equities_map)} equities ({bse_added} BSE-exclusive) and {len(fno_underlyings)} F&O underlyings.")
     
     # Mark F&O eligible stocks
     for sym, item in equities_map.items():

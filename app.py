@@ -67,15 +67,35 @@ async def get_assets():
             return json.load(f)
     return []
 
+def _score_asset(asset: dict, q_lower: str, words: list) -> Optional[int]:
+    sym = asset.get("s", "").lower()
+    base_sym = sym.split(".")[0].lstrip("^")
+    name = asset.get("n", "").lower()
+    meta = f"{asset.get('ex', '')} {asset.get('cat', '')}".lower()
+
+    if base_sym == q_lower or sym == q_lower:
+        return 0
+    if base_sym.startswith(q_lower) or sym.startswith(q_lower):
+        return 1
+    if name.startswith(q_lower):
+        return 2
+    sym_name = f"{sym} {name}"
+    if all(w in sym_name for w in words):
+        return 3
+    full_text = f"{sym_name} {meta}"
+    if all(w in full_text for w in words):
+        return 4
+    return None
+
 @app.get("/api/search")
 async def search_market(q: str = Query(...)):
     clean_q = q.strip()
     if not clean_q:
         return []
 
-    # 1. Local catalog matching
-    results = []
-    words = clean_q.lower().split()
+    # 1. Local catalog matching with relevance ranking
+    q_lower = clean_q.lower()
+    words = q_lower.split()
     assets = []
     if os.path.exists(ASSETS_FILE):
         try:
@@ -84,15 +104,18 @@ async def search_market(q: str = Query(...)):
         except Exception:
             pass
 
+    scored = []
     for a in assets:
-        text = f"{a.get('s','')} {a.get('n','')} {a.get('ex','')} {a.get('cat','')}".lower()
-        if all(w in text for w in words):
-            results.append(a)
-            if len(results) >= 35:
-                break
+        score = _score_asset(a, q_lower, words)
+        if score is not None:
+            scored.append((score, a.get("idx", 999999), a))
 
-    # 2. Live online lookup via Yahoo Finance search if needed
-    if len(results) < 5 and len(clean_q) >= 2:
+    scored.sort(key=lambda item: (item[0], item[1]))
+    results = [item[2] for item in scored[:35]]
+    strong_local_matches = sum(1 for item in scored if item[0] <= 3)
+
+    # 2. Live online lookup via Yahoo Finance search if symbol/name matches are sparse
+    if strong_local_matches < 5 and len(clean_q) >= 2:
         try:
             loop = asyncio.get_event_loop()
             def fetch_yahoo(query_str):
@@ -105,21 +128,28 @@ async def search_market(q: str = Query(...)):
                 return {}
 
             yahoo_data = await loop.run_in_executor(None, fetch_yahoo, clean_q)
+            seen_syms = {r.get("s", "").upper() for r in results}
             for q_item in yahoo_data.get("quotes", []):
                 sym = q_item.get("symbol")
-                if not sym or any(r.get("s") == sym for r in results):
+                if not sym or sym.upper() in seen_syms:
                     continue
                 name = q_item.get("shortname") or q_item.get("longname") or sym
                 exch = q_item.get("exchange", "")
                 ex_label = "Groww NSE" if exch in ["NSI", "NSE"] else ("Groww BSE" if exch in ["BSE", "BSI"] else exch)
                 cat = "EQUITY" if q_item.get("quoteType") == "EQUITY" else q_item.get("quoteType", "EQUITY")
-                results.append({
+                new_item = {
                     "s": sym,
                     "n": name,
                     "cat": cat,
                     "ex": ex_label,
-                    "idx": len(assets) + len(results)
-                })
+                    "idx": len(assets) + len(scored)
+                }
+                score = _score_asset(new_item, q_lower, words)
+                scored.append((score if score is not None else 3, new_item["idx"], new_item))
+                seen_syms.add(sym.upper())
+
+            scored.sort(key=lambda item: (item[0], item[1]))
+            results = [item[2] for item in scored[:35]]
         except Exception:
             pass
 
